@@ -10,20 +10,12 @@ HardwareSerial LoRaSerial(2);
 // DEVICE CONFIGURATION
 // =====================================================
 
-#ifndef DEVICE_ADDRESS
-#define DEVICE_ADDRESS 2
-#endif
-
-#ifndef DESTINATION_ADDRESS
-#define DESTINATION_ADDRESS 1
-#endif
-
 #ifndef NETWORK_ID
 #define NETWORK_ID 10
 #endif
 
-const int myAddress = DEVICE_ADDRESS;
-const int destinationAddress = DESTINATION_ADDRESS;
+int myAddress = 0;
+int destinationAddress = -1;
 
 // =====================================================
 // RYLR998 UART
@@ -55,6 +47,8 @@ const int BUTTON4 = 22;
 
 const int MAX_RETRIES = 3;
 const unsigned long ACK_TIMEOUT = 3000;
+const unsigned int MAX_LORA_RESPONSE_LENGTH = 512;
+const int MAX_RADIO_PAYLOAD_LENGTH = 240;
 
 // =====================================================
 // LED TIMING
@@ -76,6 +70,7 @@ const int QUEUE_SIZE = 8;
 
 struct QueuedMessage {
   int id;
+  int destination;
   String message;
 };
 
@@ -99,6 +94,8 @@ bool waitingForAck = false;
 
 int activeMessageID = -1;
 
+int activeDestinationAddress = -1;
+
 String activeMessage = "";
 
 int retryCount = 0;
@@ -118,6 +115,7 @@ int lastReceivedMessageID = -1;
 
 String userMessage = "";
 String loraResponse = "";
+bool discardingLoRaResponse = false;
 
 // =====================================================
 // LED TIMER VARIABLES
@@ -166,6 +164,10 @@ void sendACK(String destination, String id);
 
 void configureLoRaModule();
 
+uint16_t radioAddressFromEfuseMac(uint64_t mac);
+
+void processSerialLine(String line);
+
 // =====================================================
 // SETUP
 // =====================================================
@@ -206,6 +208,8 @@ void setup() {
     LORA_TX
   );
 
+  myAddress = radioAddressFromEfuseMac(ESP.getEfuseMac());
+
   delay(1000);
   configureLoRaModule();
 
@@ -216,47 +220,14 @@ void setup() {
   Serial.println();
   Serial.println("================================");
   Serial.println("   LoRa Messaging System");
-  Serial.println("       QUEUE VERSION");
+  Serial.println("       UNIVERSAL NODE");
   Serial.println("================================");
 
   Serial.print("My Address: ");
   Serial.println(myAddress);
 
-  Serial.print("Destination: ");
-  Serial.println(destinationAddress);
-
-  Serial.println();
-
-  Serial.println("LoRa UART:");
-  Serial.println("RX = GPIO16");
-  Serial.println("TX = GPIO17");
-
-  Serial.println();
-
-  Serial.println("LEDs:");
-  Serial.println("RED    = GPIO32");
-  Serial.println("GREEN  = GPIO33");
-  Serial.println("YELLOW = GPIO25");
-
-  Serial.println();
-
-  Serial.println("Buttons:");
-  Serial.println("BUTTON 1 = GPIO18");
-  Serial.println("BUTTON 2 = GPIO19");
-  Serial.println("BUTTON 3 = GPIO21");
-  Serial.println("BUTTON 4 = GPIO22");
-
-  Serial.println();
-
-  Serial.println("Queue:");
-  Serial.print("Capacity = ");
-  Serial.println(QUEUE_SIZE);
-
-  Serial.println();
-
-  Serial.println("ACK: ENABLED");
-  Serial.println("Retry: ENABLED");
-  Serial.println("Duplicate Protection: ENABLED");
+  Serial.println("Type the recipient's radio address using digits only.");
+  Serial.println("Then type a message on the next line.");
 
   Serial.println();
 
@@ -307,7 +278,7 @@ void loop() {
       if (userMessage.length() > 0) {
 
         Serial.println();
-        queueMessage(userMessage);
+        processSerialLine(userMessage);
 
         userMessage = "";
       }
@@ -335,13 +306,22 @@ void loop() {
 
     char c = LoRaSerial.read();
 
-    loraResponse += c;
-
     if (c == '\n') {
 
-      processLoRaResponse(loraResponse);
+      if (!discardingLoRaResponse && loraResponse.length() > 0) {
+        processLoRaResponse(loraResponse);
+      }
 
       loraResponse = "";
+      discardingLoRaResponse = false;
+    } else if (!discardingLoRaResponse) {
+      if (loraResponse.length() < MAX_LORA_RESPONSE_LENGTH) {
+        loraResponse += c;
+      } else {
+        loraResponse = "";
+        discardingLoRaResponse = true;
+        Serial.println("Oversized LoRa response discarded.");
+      }
     }
   }
 
@@ -428,6 +408,16 @@ void loop() {
 
 bool queueMessage(String message) {
 
+  if (destinationAddress < 1 || destinationAddress > 65535) {
+    Serial.println("Enter the recipient's radio address before sending.");
+    return false;
+  }
+
+  if (destinationAddress == myAddress) {
+    Serial.println("Cannot send a message to this node's own address.");
+    return false;
+  }
+
   // -------------------------------------------------
   // Check if queue is full
   // -------------------------------------------------
@@ -466,6 +456,9 @@ bool queueMessage(String message) {
 
   messageQueue[queueTail].id =
     nextMessageID;
+
+  messageQueue[queueTail].destination =
+    destinationAddress;
 
   messageQueue[queueTail].message =
     message;
@@ -551,6 +544,9 @@ void startNextMessage() {
   activeMessageID =
     messageQueue[queueHead].id;
 
+  activeDestinationAddress =
+    messageQueue[queueHead].destination;
+
   activeMessage =
     messageQueue[queueHead].message;
 
@@ -573,7 +569,7 @@ void startNextMessage() {
   Serial.println(activeMessageID);
 
   Serial.print("To: ");
-  Serial.println(destinationAddress);
+  Serial.println(activeDestinationAddress);
 
   Serial.print("Message: ");
   Serial.println(activeMessage);
@@ -605,7 +601,7 @@ void sendActiveMessage() {
 
   String command =
     "AT+SEND=" +
-    String(destinationAddress) +
+    String(activeDestinationAddress) +
     "," +
     String(payloadLength) +
     "," +
@@ -652,6 +648,8 @@ void removeCurrentMessage() {
   // -------------------------------------------------
 
   activeMessageID = -1;
+
+  activeDestinationAddress = -1;
 
   activeMessage = "";
 
@@ -701,40 +699,46 @@ void parseReceivedMessage(String response) {
 
   if (comma2 == -1) return;
 
-  int comma3 =
-    data.indexOf(',', comma2 + 1);
-
-  if (comma3 == -1) return;
-
-  int comma4 =
-    data.indexOf(',', comma3 + 1);
-
-  if (comma4 == -1) return;
-
   String sender =
     data.substring(0, comma1);
 
-  String length =
+  String lengthText =
     data.substring(
       comma1 + 1,
       comma2
     );
 
+  if (lengthText.length() == 0 || lengthText.length() > 3) return;
+  for (unsigned int i = 0; i < lengthText.length(); i++) {
+    if (lengthText[i] < '0' || lengthText[i] > '9') return;
+  }
+
+  int payloadLength = lengthText.toInt();
+  if (payloadLength < 0 || payloadLength > MAX_RADIO_PAYLOAD_LENGTH) return;
+
+  int payloadStart = comma2 + 1;
+  int payloadEnd = payloadStart + payloadLength;
+  if (payloadEnd >= data.length() || data[payloadEnd] != ',') return;
+
   String message =
     data.substring(
-      comma2 + 1,
-      comma3
+      payloadStart,
+      payloadEnd
     );
+
+  int rssiStart = payloadEnd + 1;
+  int rssiEnd = data.indexOf(',', rssiStart);
+  if (rssiEnd == -1) return;
 
   String rssi =
     data.substring(
-      comma3 + 1,
-      comma4
+      rssiStart,
+      rssiEnd
     );
 
   String snr =
     data.substring(
-      comma4 + 1
+      rssiEnd + 1
     );
 
   // =================================================
@@ -752,7 +756,8 @@ void parseReceivedMessage(String response) {
 
     if (
       waitingForAck &&
-      receivedID == activeMessageID
+      receivedID == activeMessageID &&
+      sender.toInt() == activeDestinationAddress
     ) {
 
       Serial.println();
@@ -980,6 +985,81 @@ void sendACK(
 
   LoRaSerial.print(command);
   LoRaSerial.print("\r\n");
+}
+
+// =====================================================
+// UNIVERSAL NODE ADDRESSING
+// =====================================================
+
+uint16_t radioAddressFromEfuseMac(uint64_t mac) {
+  uint32_t foldedMac =
+    (uint32_t)mac ^
+    (uint32_t)(mac >> 16) ^
+    (uint32_t)(mac >> 32);
+
+  return (uint16_t)(foldedMac % 65535U) + 1U;
+}
+
+void processSerialLine(String line) {
+  String addressText = line;
+  bool isNumericAddress = addressText.length() > 0;
+
+  if (line.startsWith("TO|")) {
+    addressText = line.substring(3);
+    isNumericAddress = true;
+  } else {
+    for (unsigned int i = 0; i < addressText.length(); i++) {
+      if (addressText[i] < '0' || addressText[i] > '9') {
+        isNumericAddress = false;
+        break;
+      }
+    }
+  }
+
+  if (isNumericAddress) {
+    if (addressText.length() == 0 || addressText.length() > 5) {
+      Serial.println("Invalid radio address. Enter a number from 1 to 65535.");
+      return;
+    }
+
+    for (unsigned int i = 0; i < addressText.length(); i++) {
+      if (addressText[i] < '0' || addressText[i] > '9') {
+        Serial.println("Invalid radio address. Enter a number from 1 to 65535.");
+        return;
+      }
+    }
+
+    int selectedAddress = addressText.toInt();
+
+    if (selectedAddress < 1 || selectedAddress > 65535) {
+      Serial.println("Invalid radio address. Enter a number from 1 to 65535.");
+      return;
+    }
+
+    if (selectedAddress == myAddress) {
+      Serial.println("Cannot select this node's own address.");
+      return;
+    }
+
+    destinationAddress = selectedAddress;
+    Serial.print("Recipient set to address ");
+    Serial.println(destinationAddress);
+    return;
+  }
+
+  if (line == "INFO") {
+    Serial.print("This node address: ");
+    Serial.println(myAddress);
+    Serial.print("Recipient address: ");
+    if (destinationAddress < 1) {
+      Serial.println("not selected");
+    } else {
+      Serial.println(destinationAddress);
+    }
+    return;
+  }
+
+  queueMessage(line);
 }
 
 

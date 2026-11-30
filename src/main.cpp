@@ -168,6 +168,8 @@ uint16_t radioAddressFromEfuseMac(uint64_t mac);
 
 void processSerialLine(String line);
 
+void printMessagePanel(const char *heading, const String &message);
+
 // =====================================================
 // SETUP
 // =====================================================
@@ -670,13 +672,13 @@ void processLoRaResponse(String response) {
     return;
   }
 
+  if (response.startsWith("+RCV=")) {
+    parseReceivedMessage(response);
+    return;
+  }
+
   Serial.print("RYLR: ");
   Serial.println(response);
-
-  if (response.startsWith("+RCV=")) {
-
-    parseReceivedMessage(response);
-  }
 }
 
 
@@ -761,27 +763,15 @@ void parseReceivedMessage(String response) {
     ) {
 
       Serial.println();
-      Serial.println("================================");
-      Serial.println("          ✓ DELIVERED");
-      Serial.println("================================");
-
-      Serial.print("Message ID: ");
-      Serial.println(receivedID);
-
-      Serial.print("ACK from: ");
-      Serial.println(sender);
-
-      Serial.print("RSSI: ");
+      Serial.println("*************** MESSAGE DELIVERED ***************");
+      Serial.print("ID: ");
+      Serial.print(receivedID);
+      Serial.print(" | Recipient: ");
+      Serial.print(sender);
+      Serial.print(" | RSSI: ");
       Serial.print(rssi);
-      Serial.println(" dBm");
-
-      Serial.print("SNR: ");
+      Serial.print(" dBm | SNR: ");
       Serial.println(snr);
-
-      Serial.print("Queue Before Remove: ");
-      Serial.println(queueCount);
-
-      Serial.println("================================");
       Serial.println();
 
       // ------------------------------------------------
@@ -909,28 +899,16 @@ void parseReceivedMessage(String response) {
     // DISPLAY MESSAGE
     // =================================================
 
-    Serial.println();
-    Serial.println("================================");
-    Serial.println("        MESSAGE RECEIVED");
-    Serial.println("================================");
-
+    printMessagePanel("INCOMING MESSAGE", actualMessage);
+    Serial.println("DETAILS");
     Serial.print("From: ");
-    Serial.println(sender);
-
-    Serial.print("Message ID: ");
+    Serial.print(sender);
+    Serial.print(" | ID: ");
     Serial.println(receivedID);
-
-    Serial.print("Message: ");
-    Serial.println(actualMessage);
-
     Serial.print("RSSI: ");
     Serial.print(rssi);
-    Serial.println(" dBm");
-
-    Serial.print("SNR: ");
+    Serial.print(" dBm | SNR: ");
     Serial.println(snr);
-
-    Serial.println("================================");
     Serial.println();
 
     // =================================================
@@ -985,6 +963,35 @@ void sendACK(
 
   LoRaSerial.print(command);
   LoRaSerial.print("\r\n");
+}
+
+void printMessagePanel(const char *heading, const String &message) {
+  const unsigned int lineWidth = 48;
+
+  Serial.println();
+  Serial.println("+--------------------------------------------------+");
+  Serial.print("| ");
+  Serial.println(heading);
+  Serial.println("+--------------------------------------------------+");
+
+  if (message.length() == 0) {
+    Serial.println("| (empty message)");
+  } else {
+    for (unsigned int offset = 0; offset < message.length(); offset += lineWidth) {
+      unsigned int end = offset + lineWidth;
+      if (end > message.length()) {
+        end = message.length();
+      }
+
+      Serial.print("| ");
+      for (unsigned int i = offset; i < end; i++) {
+        Serial.write(message[i]);
+      }
+      Serial.println();
+    }
+  }
+
+  Serial.println("+--------------------------------------------------+");
 }
 
 // =====================================================

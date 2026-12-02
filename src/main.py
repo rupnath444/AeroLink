@@ -136,7 +136,6 @@ class Node:
         time.sleep_ms(200)
 
     def banner(self):
-        print()
         print("================================")
         print("   LoRa Messaging System")
         print("       UNIVERSAL NODE")
@@ -144,9 +143,7 @@ class Node:
         print("My Address:", self.my_address)
         print("Type the recipient's radio address using digits only.")
         print("Then type a message on the next line.")
-        print()
         print("Ready.")
-        print()
 
     # ----------------------------------------------------------- queue
     def queue_message(self, message):
@@ -261,6 +258,8 @@ class Node:
             return
         if line.startswith(b"+RCV="):
             self.handle_rcv(line)
+            return
+        if line == b"+OK":
             return
         print("RYLR:", text(line))
 
@@ -485,9 +484,13 @@ def main():
     poller = select.poll()
     poller.register(sys.stdin, select.POLLIN)
 
-    while True:
-        node.poll(poller)
-        time.sleep_ms(2)
+    try:
+        while True:
+            node.poll(poller)
+            time.sleep_ms(2)
+    except KeyboardInterrupt:
+        print("\nMessaging stopped. To restart, enter at the >>> prompt:")
+        print('exec(open("main.py").read())')
 
 
 if __name__ == "__main__":

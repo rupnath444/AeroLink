@@ -108,13 +108,6 @@ On macOS:
 
     python3 tools/deploy.py /dev/cu.usbserial-0001
 
-Open the console of the same node. `mpremote run src/main.py` displays output
-but does not forward keyboard input to the script. Use the REPL for interactive
-input. Connecting with `repl` interrupts a running program with Ctrl-C and
-shows the MicroPython `>>>` prompt. At that prompt, run the installed startup
-script with:
-
-    exec(open("main.py").read())
 
 Avoid Ctrl-D while the app is running: it soft-reboots the board, which
 automatically starts `main.py` again. Ctrl-X exits mpremote. On Windows:
@@ -124,6 +117,14 @@ automatically starts `main.py` again. Ctrl-X exits mpremote. On Windows:
 On macOS:
 
     python3 -m mpremote connect /dev/cu.usbserial-0001 repl
+
+Open the console of the same node. `mpremote run src/main.py` displays output
+but does not forward keyboard input to the script. Use the REPL for interactive
+input. Connecting with `repl` interrupts a running program with Ctrl-C and
+shows the MicroPython `>>>` prompt. The app prints a restart command when
+stopped this way. At the prompt, run the installed startup script with:
+
+    exec(open("main.py").read())
 
 For two boards connected to one Mac, identify each port separately (for
 example `/dev/cu.usbserial-0001` and `/dev/cu.usbserial-0002`).
@@ -151,7 +152,8 @@ example `/dev/cu.usbserial-0001` and `/dev/cu.usbserial-0002`).
 
 - Message IDs restart at 1 after a reboot.
 - Duplicate history remembers only the last sender and ID.
-- `+OK` / `+ERR` from the radio are printed but not interpreted.
+- Routine `+OK` replies from the radio are suppressed; `+ERR` replies are
+  printed but not interpreted.
 - A line made only of digits is always a recipient address, never a message.
 - Buttons send fixed text.
 - The frequency band and spreading parameters are not set (see `NEXT_STEPS.md`).

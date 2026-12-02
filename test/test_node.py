@@ -11,6 +11,13 @@ assert M.parse_rcv(b"+RCV=2,999,x,-1,1") is None and M.parse_rcv(b"+RCV=2,5,ab,-
 print("parser ok")
 # happy path with comma message
 h=Hub(); A=mk(1,h); B=mk(2,h); log=[]
+banner_output = out(A.banner)
+assert all(line.strip() for line in banner_output.splitlines()), repr(banner_output)
+print("banner spacing ok")
+radio_status = out(lambda: (A.process_radio_line(b"+OK"),
+                            A.process_radio_line(b"+ERR=1")))
+assert radio_status == "RYLR: +ERR=1\n", radio_status
+print("radio status ok")
 o=out(lambda:(A.process_serial_line("2"),A.process_serial_line("Hello, world, 1,2"),run([A,B],500)))
 assert ("INCOMING MESSAGE" in o and "Hello, world, 1,2" in o
         and "*************** MESSAGE DELIVERED ***************" in o
@@ -78,3 +85,36 @@ finally:
 assert console_output.startswith("INFO\n")
 assert "This node address:" in console_output
 print("console echo ok")
+
+class MainUART:
+    def __init__(self, *args, **kwargs):
+        pass
+    def write(self, data):
+        return len(data)
+
+class MainPoller:
+    def register(self, *args):
+        pass
+
+original_uart = M.UART
+had_poll = hasattr(M.select, "poll")
+original_poll = getattr(M.select, "poll", None)
+original_node_poll = M.Node.poll
+def interrupt_poll(self, poller):
+    raise KeyboardInterrupt
+try:
+    M.UART = MainUART
+    M.select.poll = MainPoller
+    M.Node.poll = interrupt_poll
+    main_output = out(M.main)
+finally:
+    M.UART = original_uart
+    if had_poll:
+        M.select.poll = original_poll
+    else:
+        del M.select.poll
+    M.Node.poll = original_node_poll
+assert "Messaging stopped." in main_output
+assert 'exec(open("main.py").read())' in main_output
+assert "Traceback" not in main_output
+print("clean interrupt ok")

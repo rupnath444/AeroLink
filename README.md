@@ -1,95 +1,167 @@
-# Aerolink: two separate LoRa devices
+# Sentinel (AeroLink) -- Python edition
 
-The firmware is intended for **two separate ESP32 devices**. Each ESP32 is
-connected to its own RYLR998 module. The two RYLR998 modules communicate
-wirelessly; they must not be connected to each other by UART wires.
+Two or more separate ESP32 devices, each with its own RYLR998 LoRa module.
+The modules talk to each other over radio; they are never wired to each
+other. This Python edition replaces `src/main.cpp` with `src/main.py`, which
+runs on the MicroPython runtime. The radio packets are identical to the C++
+firmware, so a Python node and a C++ node can talk to each other.
 
-## Device roles
+## Project layout
 
-| Device | PlatformIO environment | RYLR998 address | Destination |
-| --- | --- | ---: | ---: |
-| A | `esp32_node_a` | 1 | 2 |
-| B | `esp32_node_b` | 2 | 1 |
+| Path | Purpose |
+| --- | --- |
+| `src/main.py` | Node firmware (runs on boot) |
+| `src/{discovery,mesh,protocol,queue,radio}/` | Empty module folders for later (same plan as the C++ project) |
+| `lib/` | Extra MicroPython-compatible libraries (copied to `/lib` on the board) |
+| `test/` | PC-only simulation tests (no hardware) |
+| `tools/` | `deploy.py`, `radio_check.py`, `flash.md` |
+| `docs/protocol/` | Packet and USB protocol notes |
+| `mobile/` | Reserved for the phone app (data, maps, screens, transport) |
+| `reference_cpp/` | Your original `main.cpp` and `platformio.ini`, kept for comparison |
 
-The addresses are selected by `build_flags` in `platformio.ini`. Flash
-`esp32_node_a` to the ESP32 connected to module A and `esp32_node_b` to the
-other ESP32.
+Not used here: PlatformIO (`platformio.ini`, `include/`). Delete `reference_cpp/` if you do not need it.
+
+## Nodes and addresses
+
+There are no per-node builds. Put the same `main.py` on every ESP32. Each node
+derives its own radio address (1..65535) from its MAC address, shown at start
+and by the `INFO` command. You choose the recipient at run time.
 
 ## Wiring for each ESP32
 
-Use the same wiring on both devices:
-
 | ESP32 | RYLR998 |
 | --- | --- |
-| GPIO17 (UART TX) | RXD |
-| GPIO16 (UART RX) | TXD |
+| GPIO17 (UART2 TX) | RXD |
+| GPIO16 (UART2 RX) | TXD |
 | GND | GND |
-| Compatible module power | VDD |
+| 3V3 | VDD (10 uF + 100 nF capacitors close to the module) |
 
 The firmware uses UART2 at 115200 baud. Connect TX to RX and RX to TX; do not
-connect TX to TX. Power the module from a supply appropriate for the specific
-RYLR998 breakout/module, and ensure the ESP32 and module share ground. Do not
-apply 5 V to an ESP32 GPIO or to a bare 3.3 V-only module.
-
-The optional local controls are connected to each ESP32:
+connect TX to TX. Never apply 5 V to the module or to an ESP32 GPIO.
 
 | ESP32 pin | Function |
 | --- | --- |
-| GPIO32 | Red LED |
-| GPIO33 | Green LED |
-| GPIO25 | Yellow LED |
-| GPIO18 | Button 1 to GND |
-| GPIO19 | Button 2 to GND |
-| GPIO21 | Button 3 to GND |
-| GPIO22 | Button 4 to GND |
+| GPIO32 | Red LED (sending) |
+| GPIO33 | Green LED (message received) |
+| GPIO25 | Yellow LED (delivered) |
+| GPIO18 / 19 / 21 / 22 | Buttons 1-4 to GND (internal pull-ups) |
 
-Buttons use `INPUT_PULLUP`, so each button is wired between its GPIO and GND.
-Use suitable current-limiting resistors for LEDs.
+Use current-limiting resistors (220-330 ohm) for the LEDs.
 
-## Configure the RYLR998 modules
+## Setup (once)
 
-Configure both modules with the same LoRa radio settings and network ID, but
-different addresses:
+Run these commands from the repository root. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) first if needed.
 
-```text
-Module A: AT+ADDRESS=1
-Module B: AT+ADDRESS=2
-Both:     same AT+NETWORKID value
-Both:     UART baud rate 115200
-```
+On Windows Command Prompt:
 
-Terminate each command as required by the module. Verify the exact supported
-command syntax and power requirements in the RYLR998 datasheet for the
-breakout being used. The firmware also sends `AT+ADDRESS` and
-`AT+NETWORKID=10` to the attached module at startup, using the address and
-network ID defined by the selected PlatformIO environment.
+    uv venv
+    .venv\Scripts\activate
+    uv pip install -r requirements.txt
 
-## Build and upload
+On macOS/Linux:
 
-```text
-pio run -e esp32_node_a -t upload --upload-port COMx
-pio run -e esp32_node_b -t upload --upload-port COMx
-```
+    uv venv
+    source .venv/bin/activate
+    uv pip install -r requirements.txt
 
-Run only the command for the node assigned to that computer. Replace `COMx`
-with the port shown by that computer (for example, `COM3`). The serial port is
-intentionally not stored in `platformio.ini`, because Windows can assign a
-different port on each machine.
+Run the PC-only simulation tests from the repository root; every output line
+should end in `ok`. On Windows:
 
-Open the monitor for the same node and port:
+    python test/test_node.py
 
-```text
-pio device monitor -p COMx -b 115200
-```
+With the virtual environment activated, run on macOS/Linux:
 
-For example, on the computer connected to node B:
+    python3 test/test_node.py
 
-```text
-pio run -e esp32_node_b -t upload --upload-port COM3
-pio device monitor -p COM3 -b 115200
-```
+Flash MicroPython onto each ESP32 using the steps in [tools/flash.md](tools/flash.md).
+Then check the radio. On Windows, replace `COM5` with the board's serial port:
 
-A button press or a line entered in the serial monitor on either device is
-sent wirelessly to the other device and acknowledged. The two computers do
-not need to be connected to each other; only the RYLR998 modules communicate
-with each other over LoRa.
+    python -m mpremote connect COM5 run tools/radio_check.py
+
+On macOS, first find the board's port with `ls /dev/cu.*`, then use that
+`/dev/cu.*` path (for example `/dev/cu.usbserial-0001`):
+
+    python3 -m mpremote connect /dev/cu.usbserial-0001 run tools/radio_check.py
+
+You should see `+OK` for `AT`. If not, check the radio wiring and port.
+
+## Run and upload
+
+Run these commands from the repository root with the virtual environment
+activated. Replace `COM5` on Windows or `/dev/cu.usbserial-0001` on macOS with
+the port for your board. On Linux, the port is commonly `/dev/ttyUSB0` or
+`/dev/ttyACM0`.
+
+On Windows, try it without installing:
+
+    python -m mpremote connect COM5 run src/main.py
+
+With the virtual environment activated, run on macOS using your board's port:
+
+    python3 -m mpremote connect /dev/cu.usbserial-0001 run src/main.py
+
+Install it so it starts on every boot. On Windows:
+
+    python tools/deploy.py COM5
+
+On macOS:
+
+    python3 tools/deploy.py /dev/cu.usbserial-0001
+
+Open the console of the same node. `mpremote run src/main.py` displays output
+but does not forward keyboard input to the script. Use the REPL for interactive
+input. Connecting with `repl` interrupts a running program with Ctrl-C and
+shows the MicroPython `>>>` prompt. At that prompt, run the installed startup
+script with:
+
+    exec(open("main.py").read())
+
+Avoid Ctrl-D while the app is running: it soft-reboots the board, which
+automatically starts `main.py` again. Ctrl-X exits mpremote. On Windows:
+
+    python -m mpremote connect COM5 repl
+
+On macOS:
+
+    python3 -m mpremote connect /dev/cu.usbserial-0001 repl
+
+For two boards connected to one Mac, identify each port separately (for
+example `/dev/cu.usbserial-0001` and `/dev/cu.usbserial-0002`).
+
+## Using it
+
+1. Note each node's address (`INFO`).
+2. On node A, type node B's address (digits only, or `TO|<address>`) and press Enter.
+3. Type a message and press Enter. Node B shows it and sends an ACK; node A
+   prints `MESSAGE DELIVERED`. A button press sends its fixed text the same way.
+
+## Hardware test checklist
+
+- [ ] `INFO` address equals the address the C++ firmware gave for the same board
+- [ ] A -> B and B -> A
+- [ ] Red while sending, green on receive, yellow on delivery
+- [ ] Retry: cover the antenna or unplug the peer; Retry 1/3 .. 3/3, then FAILED
+- [ ] Lost ACK shows DUPLICATE once and the message is not shown twice
+- [ ] 4 quick messages arrive in order
+- [ ] A message with commas arrives intact; a Bengali/Hindi message arrives intact
+- [ ] Buttons 1-4 each send their text
+- [ ] Python firmware node <-> C++ node works in both directions (same `NETWORK_ID`, 10)
+
+## Known limitations (carried over from the C++ version)
+
+- Message IDs restart at 1 after a reboot.
+- Duplicate history remembers only the last sender and ID.
+- `+OK` / `+ERR` from the radio are printed but not interpreted.
+- A line made only of digits is always a recipient address, never a message.
+- Buttons send fixed text.
+- The frequency band and spreading parameters are not set (see `NEXT_STEPS.md`).
+
+## MicroPython notes
+
+- The USB port is also the MicroPython console, so you will see its boot banner.
+  Bytes 0x03 and 0x04 interrupt or reboot the program.
+- MicroPython has no AES-GCM in its standard crypto module; plan authenticated
+  encryption in C++ firmware.
+- Only the logic is tested (in simulation). Hardware is tested by the checklist above.
+
+What to do next: see `NEXT_STEPS.md`.
